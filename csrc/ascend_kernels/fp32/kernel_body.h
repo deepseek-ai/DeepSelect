@@ -369,6 +369,7 @@ __simd_vf__ void Kernel<CONFIG>::build_high_histogram_vf(__ubuf__ Ub& ub, __ubuf
 // real row indices have to be materialized once before the first radix rebuild. The sample sits
 // at positions [0, count), which is exactly what a scan block with page base 0 looks like.
 template <Config CONFIG>
+template <bool CONTIGUOUS>
 __simd_vf__ void Kernel<CONFIG>::build_warmup_index_vf(__ubuf__ Ub& ub, uint32_t count) {
     vector_bool full_mask = asc_create_mask_b32(PAT_ALL);
     __ubuf__ uint32_t* index_out_ptr = ub.candidate_index;
@@ -379,7 +380,10 @@ __simd_vf__ void Kernel<CONFIG>::build_warmup_index_vf(__ubuf__ Ub& ub, uint32_t
     for (uint32_t offset = 0; offset < count; offset += NUM_FP32_PER_VEC) {
         vector_bool active = asc_update_mask_b32(remaining);
         vector_uint32_t index;
-        materialize_index(ub, position, 0, index, active);
+        if constexpr (CONTIGUOUS)
+            index = position;
+        else
+            materialize_index(ub, position, 0, index, active);
         asc_storealign_postupdate(index_out_ptr, index, static_cast<int32_t>(NUM_FP32_PER_VEC),
                                   active);
         asc_add_scalar(position, position, uint32_t(NUM_FP32_PER_VEC), full_mask);
@@ -834,6 +838,11 @@ __aicore__ void Kernel<CONFIG>::run(const RowArgs& row) {
     for (uint32_t page = 0; page < NUM_WARMUP_PAGES; ++page)
         warmup_events[page] = event_t(Flags::WARMUP_PAGE_FULL_BASE + page);
 
+    constexpr uint32_t DENSE_ROW_LIMIT = BLOCK_SIZE + FILTERED_CAPACITY;
+    static_assert(DENSE_ROW_LIMIT <= CANDIDATE_CAPACITY);
+    const bool dense_row = SORTED_INDEX && !OUT_IDX_INT64 && MAX_TOPK == 512 && !return_value &&
+                           output_idx_offset == 0 && valid_len > WARMUP_ELEMENTS &&
+                           valid_len <= DENSE_ROW_LIMIT;
     if (valid_len <= topk) {
         if (valid_len != 0) {
             static_assert(MAX_TOPK * sizeof(float) <= sizeof(ub.overlay.input_staging),
@@ -853,6 +862,17 @@ __aicore__ void Kernel<CONFIG>::run(const RowArgs& row) {
         else
             prepare_short_row_vf<false>(ub, valid_len, topk, value_oob_fill, idx_oob_fill);
         if (valid_len != 0) set_flag(PIPE_V, PIPE_MTE2, stage_free_events[0]);
+    } else if (dense_row) {
+        const uint32_t bytes = valid_len * sizeof(float);
+        copy_gm_to_ubuf_align_v2(ub.candidate_value, row_in, 0, 1, bytes, 0, 0, false,
+                                 static_cast<uint8_t>(LD_L2CacheType::L2_CACHE_HINT_NOTALLOC_CLEAN),
+                                 bytes, bytes);
+        event_t ready = event_t(Flags::WARMUP_PAGE_FULL_BASE);
+        set_flag(PIPE_MTE2, PIPE_V, ready);
+        wait_flag(PIPE_MTE2, PIPE_V, ready);
+        build_high_histogram_vf<true>(ub, ub.candidate_value, valid_len, topk);
+        build_warmup_index_vf<true>(ub, valid_len);
+        select_candidates_vf<true>(ub, topk, valid_len, 0, 0, 0);
     } else {
         const uint32_t num_shuffle_pages = ceil_div(valid_len, SHUFFLE_PAGE_SIZE);
         ascendc_assert(num_shuffle_pages <= MAX_SHUFFLE_PAGES, "topk shuffle page map overflow");
@@ -946,7 +966,7 @@ __aicore__ void Kernel<CONFIG>::run(const RowArgs& row) {
     // A short row is already in ascending index order (the warmup sample of a short row is
     // scanned sequentially), so only the sorted_value mode has to sort it.
     const bool sort_needed =
-        topk > 1 && (SORTED_VALUE || (valid_len > topk &&
+        topk > 1 && (SORTED_VALUE || (!dense_row && valid_len > topk &&
                                       ceil_div(valid_len, SHUFFLE_PAGE_SIZE) > NUM_WARMUP_PAGES));
     __ubuf__ float* output_value = ub.candidate_value;
     __ubuf__ uint32_t* output_index = ub.candidate_index;

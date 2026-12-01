@@ -411,6 +411,7 @@ struct Kernel {
     // The warmup sample is loaded straight into `candidate_value` instead of being appended, so its
     // real row indices have to be materialized separately. The sample occupies positions
     // [0, count) of the buffer, which is the same as a scan block whose page base is 0.
+    template <bool CONTIGUOUS = false>
     static __simd_vf__ void build_warmup_index_vf(__ubuf__ Ub& ub, uint32_t count);
 
     // sorted_index: reorder the values according to the Sort permutation, so that they line up
