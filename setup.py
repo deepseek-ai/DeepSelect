@@ -1,4 +1,5 @@
 import os
+import platform
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -219,6 +220,13 @@ def build_on_ascend_platform():
             super().build_extensions()
 
     torch_npu_root = Path(torch_npu.__file__).resolve().parent
+    machine = platform.machine().lower()
+    if machine in ("x86_64", "amd64"):
+        host_arch = "x86_64-linux"
+    elif machine in ("aarch64", "arm64"):
+        host_arch = "aarch64-linux"
+    else:
+        host_arch = f"{machine}-linux"
     ext_modules = [
         CppExtension(
             name="deep_select.deep_select_npu",
@@ -246,7 +254,7 @@ def build_on_ascend_platform():
                     f"-D_GLIBCXX_USE_CXX11_ABI={int(torch.compiled_with_cxx11_abi())}",
                     # `kernel_operator.h` lives here; kerutils' common.h detects it to flip
                     # KERUTILS_IS_BUILD_ON_ASCEND on.
-                    "-isystem", str(Path(asc_home) / "aarch64-linux" / "asc" / "include"),
+                    "-isystem", str(Path(asc_home) / host_arch / "asc" / "include"),
                     "-isystem", str(torch_npu_root / "include"),
                     "-isystem", str(torch_npu_root / "include/third_party/acl/inc"),
                     # Disable argument preload at the beginning of kernels to avoid a hardware bug
@@ -256,7 +264,7 @@ def build_on_ascend_platform():
             extra_link_args=[
                 "-Wl,-Bsymbolic-functions",
                 # Otherwise the linker complains about "undefined symbol: ReportAscendProf" in CANN 9.2.0
-                str(Path(asc_home) / "aarch64-linux" / "lib64" / "libascendc_runtime.a"),
+                str(Path(asc_home) / host_arch / "lib64" / "libascendc_runtime.a"),
             ],
         )
     ]
