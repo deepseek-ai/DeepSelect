@@ -103,7 +103,7 @@ values, indices = deep_select.topk(
 
 The row stride of the input tensor (`x`) must be aligned to `deep_select.get_stride_requirement()[0]` bytes. For unaligned inputs, padding is necessary.
 
-Both outputs are allocated by the call, and their strides are aligned to `deep_select.get_stride_requirement()[1]` bytes (so they may be non-contiguous). Pass `output_idx=` to write indices into a buffer you own, and that buffer must satisfy the same stride requirement.
+By default, both outputs are allocated by the call, and their strides are aligned to `deep_select.get_stride_requirement()[1]` bytes (so they may be non-contiguous). Pass `output_val=` and/or `output_idx=` to write into pre-allocated buffers you own (for example, to avoid per-call allocations during CUDA/ACL graph capture). Both `output_val` and `output_idx` are validated to satisfy three layout requirements when `batch_size > 0`: `data_ptr()` aligned to `get_stride_requirement()[1]` bytes (32B), `stride(0)` in bytes a multiple of `get_stride_requirement()[1]` (with `stride(0) >= topk` when `batch_size > 1` and `stride(1) == 1` when `topk > 1`), and backing storage covering the 32B-aligned last-row write footprint — all satisfied automatically by `deep_select.empty_aligned_tensor(batch_size, topk, device=..., dtype=...)`.
 
 For the full signature, see [`deep_select/interface.py`](deep_select/interface.py).
 
