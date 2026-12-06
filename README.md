@@ -70,12 +70,19 @@ float32, `vocab_size = 129280`, `topk = 512`.
 
 ## Installation
 
+Install the compiler and PyTorch runtime for the backend you plan to build:
+
+- **CUDA:** Use a CUDA-enabled PyTorch build and an NVCC toolkit version 12.9 or later. The default build targets `sm_100a` and `sm_103a`.
+- **Ascend:** Install a matching PyTorch and `torch_npu` pair, and make the CANN `bisheng` compiler available on your `PATH`. Set `ASCEND_HOME_PATH` if CANN is outside `/usr/local/Ascend/ascend-toolkit/latest`. The default `ASCEND_NPU_ARCH` is `dav-3510`.
+
 ```bash
 git clone https://github.com/deepseek-ai/DeepSelect.git
 cd DeepSelect
 git submodule update --init --recursive
 pip install -v .
 ```
+
+If the detected backend differs from your build target, set `DEEP_SELECT_BUILD_TARGET_PLATFORM=CUDA` or `DEEP_SELECT_BUILD_TARGET_PLATFORM=ASCEND` for the install command. The selected backend still requires its toolchain and runtime.
 
 ## Usage
 
