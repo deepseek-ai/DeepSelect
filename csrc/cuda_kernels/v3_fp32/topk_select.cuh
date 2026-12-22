@@ -144,7 +144,7 @@ public:
             uint32_t cnt_nan;
         };
 
-        auto compute_pivot_and_quota = [&](uint32_t topk, const auto &for_each_value) -> PivotAndQuota {
+        auto compute_pivot_and_quota = [&](uint32_t topk, const auto &for_each_value, uint32_t num_padded_neginf_elems = 0) -> PivotAndQuota {
             if (warp_idx == 0) {
                 find_pivot_in_histogram(topk, smem.reconstruct_bucket_counter[0]);
             }
@@ -223,6 +223,9 @@ public:
             });
             uint32_t cnt_gt = (uint32_t)gt_accum;
             uint32_t cnt_eq = (uint32_t)eq_accum;
+            if (pivot_value_bits == PLACEHOLDER) {
+                cnt_eq -= num_padded_neginf_elems;
+            }
             float nan_flag;
             asm ("set.nan.f32.f32 %0, %1, %1;" : "=f"(nan_flag) : "f"(nan_accum));
             uint32_t cnt_nan = (uint32_t)nan_flag;
@@ -385,7 +388,10 @@ public:
                     fn(init_values[i]);
                 }
             };
-            auto [pivot_value_bits, start_pos_in_collector, eq_quota, cnt_nan] = compute_pivot_and_quota(args.topk, for_each_init_value);
+            uint32_t my_pad_lo = max(my_elem_start_idx, num_local_tail_elems);
+            uint32_t my_pad_hi = min(my_elem_start_idx + num_my_elems, num_local_tail_elems_padded);
+            uint32_t my_pad_elems = my_pad_hi > my_pad_lo ? my_pad_hi - my_pad_lo : 0u;
+            auto [pivot_value_bits, start_pos_in_collector, eq_quota, cnt_nan] = compute_pivot_and_quota(args.topk, for_each_init_value, my_pad_elems);
             // The init census walks the thread's whole slice of the window, i.e. every element of the init
             // window exactly once, so NaNs inside the window are caught here.
             have_nan |= cnt_nan != 0;
@@ -415,11 +421,11 @@ public:
                     uint32_t index1 = __float_as_uint(b128_base_f + __uint_as_float(i % NUM_ELEMS_PER_128b + 1));
                     float v0 = __uint_as_float(init_values[i]);
                     float v1 = __uint_as_float(init_values[i + 1]);
-                    bool t0 = v0 == pivot_value && eq_quota != 0;
+                    bool t0 = v0 == pivot_value && eq_quota != 0 && index0 < end_vocab_idx;
                     eq_quota -= t0;
                     if (v0 > pivot_value || t0) { append_pair_at(out_ptr, index0, init_values[i]); }
                     // the quota is re-tested after element 0's decrement
-                    bool t1 = v1 == pivot_value && eq_quota != 0;
+                    bool t1 = v1 == pivot_value && eq_quota != 0 && index1 < end_vocab_idx;
                     eq_quota -= t1;
                     if (v1 > pivot_value || t1) { append_pair_at(out_ptr, index1, init_values[i + 1]); }
                 }

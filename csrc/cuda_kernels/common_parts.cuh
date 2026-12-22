@@ -1104,7 +1104,8 @@ public:
     template<bool USE_CLUSTER_ADDRESSING, uint32_t N, uint32_t NUM_PACKED_VALUES_ALIGNMENT = 1>
     static __device__ __forceinline__
     PivotAndQuota compute_pivot_and_quota(uint32_t topk, const nv_bfloat162 (&values)[N],
-                                       uint32_t num_values, uint32_t warp_idx, uint32_t lane_idx, SharedMemoryPlanBase &smem) {
+                                       uint32_t num_values, uint32_t warp_idx, uint32_t lane_idx, SharedMemoryPlanBase &smem,
+                                       uint32_t num_padded_neginf_elems = 0) {
         if (warp_idx == 0) {
             Base::template find_pivot_in_histogram<false>(smem, smem.reconstruct_bucket_counter[0], topk, lane_idx);
         }
@@ -1125,6 +1126,9 @@ public:
         uint32_t pivot_value_x2_bits = ((uint32_t)pivot_value << 16) | pivot_value;
 
         auto census = get_census_counts<N, NUM_PACKED_VALUES_ALIGNMENT>(values, num_values, pivot_value_x2_bits);
+        if (pivot_value_x2_bits == NEG_INF_X2_BITS) {
+            census.cnt_eq -= num_padded_neginf_elems;
+        }
 
         static_assert(NUM_WARPS <= NUM_RECONSTRUCT_BUCKETS);
         auto eqgt = Base::compute_equal_quota_and_prefix(census.cnt_gt, census.cnt_eq, topk, warp_idx, lane_idx, smem.reconstruct_bucket_counter[0]);
@@ -1270,9 +1274,12 @@ public:
             // rank whose visit range mostly overlaps the padded tail). In that case the pivot
             // selection must degrade to "select all real elements": cap the K used in the pivot /
             // quota computation at the real count
+            uint32_t my_pad_lo = max(my_elem_start_idx, num_local_tail_elems);
+            uint32_t my_pad_hi = min(my_elem_start_idx + num_my_elems, num_local_tail_elems_padded);
+            uint32_t my_pad_elems = my_pad_hi > my_pad_lo ? my_pad_hi - my_pad_lo : 0u;
             uint32_t effective_topk = min(topk, num_real_init_elems);
             auto [pivot_value_x2_bits, start_pos_in_collector, eq_quota, cnt_nan] = 
-                compute_pivot_and_quota<USE_CLUSTER_ADDRESSING, NUM_UINT32_IN_INIT_WINDOW_PER_THREAD, 4>(effective_topk, init_values, num_my_elems / 2, warp_idx, lane_idx, smem);
+                compute_pivot_and_quota<USE_CLUSTER_ADDRESSING, NUM_UINT32_IN_INIT_WINDOW_PER_THREAD, 4>(effective_topk, init_values, num_my_elems / 2, warp_idx, lane_idx, smem, my_pad_elems);
             // The init census walks the thread's whole slice of the window, i.e. every element of the init
             // window exactly once, so NaNs inside the window are caught here.
             have_nan |= cnt_nan != 0;
@@ -1303,6 +1310,12 @@ public:
                     uint32_t index0 = __float_as_uint(unit_base_f + __uint_as_float(i % 4 * 2));
                     uint32_t index1 = __float_as_uint(unit_base_f + __uint_as_float(i % 4 * 2 + 1));
                     nv_bfloat162 cur_value = init_values[i];      // two bf16 payloads packed as bf16x2
+                    if (pivot_value_x2_bits == NEG_INF_X2_BITS) {
+                        uint32_t raw = bf16x2_to_u32(cur_value);
+                        if (index0 >= end_vocab_idx) raw = (raw & 0xFFFF0000u) | 0x00007FFFu;
+                        if (index1 >= end_vocab_idx) raw = (raw & 0x0000FFFFu) | 0x7FFF0000u;
+                        cur_value = u32_to_bf16x2(raw);
+                    }
                     append_selected_pairs_from_registers<USE_CLUSTER_ADDRESSING>(out_ptr, eq_quota, cur_value, pivot_value_x2_bits, index0, index1);
                 }
             }
