@@ -4,6 +4,14 @@ import torch
 
 from .platform import is_on_ascend_platform
 
+def _bitwise_view(tensor: torch.Tensor) -> torch.Tensor:
+    # Floating-point comparisons merge signed zeros and reject identical NaNs.
+    # A same-width view also keeps the shape and strides of gathered values.
+    if not tensor.is_floating_point():
+        return tensor
+    int_dtype = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
+    return tensor.view(int_dtype[tensor.element_size()])
+
 def check_is_bitwise_equal_comparator(ans: torch.Tensor, ref: torch.Tensor, result: torch.Tensor):
     """
     Test if two tensors are bitwise equal
@@ -11,7 +19,7 @@ def check_is_bitwise_equal_comparator(ans: torch.Tensor, ref: torch.Tensor, resu
     """
     assert ans.shape == ref.shape, f"Shape mismatch: {ans.shape} vs {ref.shape}"
     assert ans.dtype == ref.dtype, f"Dtype mismatch: {ans.dtype} vs {ref.dtype}"
-    torch.all(torch.eq(ans, ref), out=result)
+    torch.all(torch.eq(_bitwise_view(ans), _bitwise_view(ref)), out=result)
 
 def check_is_bitwise_equal(name: str, ans: torch.Tensor, ref: torch.Tensor, quiet: bool = False) -> bool:
     """
@@ -19,6 +27,7 @@ def check_is_bitwise_equal(name: str, ans: torch.Tensor, ref: torch.Tensor, quie
     """
     assert ans.shape == ref.shape, f"Shape mismatch: {ans.shape} vs {ref.shape}"
     assert ans.dtype == ref.dtype, f"Dtype mismatch: {ans.dtype} vs {ref.dtype}"
+    ans, ref = _bitwise_view(ans), _bitwise_view(ref)
     is_bitwise_equal = torch.equal(ans, ref)
     if not quiet and not is_bitwise_equal:
         print(f"`{name}` mismatch: not bitwise equal. Mismatch count: {(ans != ref).sum().item()} out of {ans.numel()}")
