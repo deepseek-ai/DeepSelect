@@ -1,4 +1,5 @@
-from typing import Tuple, List, Callable, Union, Optional, Dict, overload
+from decimal import Decimal
+from typing import Tuple, List, Callable, Union, Optional, Dict, TextIO, overload
 import csv
 import dataclasses
 import itertools
@@ -174,6 +175,21 @@ def _bench_kineto(fn: Callable, num_tests: int = 30,
     return BenchResult(num_tests, kernel_times)
 
 
+def _parse_msprof_csv(f: TextIO, num_tests: int) -> BenchResult:
+    result = BenchResult(num_tests, {})
+    origin = None
+    for row in csv.DictReader(f):
+        # Convert to seconds only after removing the common timestamp offset.
+        # Adding a short duration to an epoch-sized float can lose most of it.
+        timestamp = Decimal(row['Start Time(us)'])
+        if origin is None:
+            origin = timestamp
+        start = float(timestamp - origin) * 1e-6
+        end = start + float(row['Duration(us)']) * 1e-6
+        result.time_ranges.setdefault(row['Name'].strip(), []).append((start, end))
+    return result
+
+
 def _bench_msprof(fn: Callable, num_tests: int = 30,
                  flush_l2: bool = True) -> BenchResult:
     """
@@ -232,13 +248,8 @@ def _bench_msprof(fn: Callable, num_tests: int = 30,
         if kernel_details_csv is None:
             raise RuntimeError(f"Could not find kernel_details.csv under {prof.prof_if.prof_path}")
 
-        result = BenchResult(num_tests, {})
         with open(kernel_details_csv, newline='') as f:
-            for row in csv.DictReader(f):
-                start = float(row['Start Time(us)']) * 1e-6
-                end = start + float(row['Duration(us)']) * 1e-6
-                result.time_ranges.setdefault(row['Name'].strip(), []).append((start, end))
-        return result
+            return _parse_msprof_csv(f, num_tests)
     finally:
         shutil.rmtree(prof_dir, ignore_errors=True)
 
