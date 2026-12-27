@@ -1,5 +1,6 @@
 from typing import Tuple, List, Callable, Union, Optional, Dict, overload
 import csv
+from contextlib import contextmanager
 import dataclasses
 import itertools
 import os
@@ -109,6 +110,19 @@ class BenchResult:
         result = sum([end-start for (start, end) in time_spans]) / self.num_tests
         return result
 
+@contextmanager
+def _suppress_kineto_logs():
+    # Only remove the override if this benchmark installed it.
+    unset = 'KINETO_LOG_LEVEL' not in os.environ
+    if unset:
+        os.environ['KINETO_LOG_LEVEL'] = '6'
+    try:
+        yield
+    finally:
+        if unset:
+            os.environ.pop('KINETO_LOG_LEVEL', None)
+
+
 def _bench_kineto(fn: Callable, num_tests: int = 30,
                  flush_l2: bool = True) -> BenchResult:
     """
@@ -121,11 +135,7 @@ def _bench_kineto(fn: Callable, num_tests: int = 30,
     schedule = torch.profiler.schedule(wait=0, warmup=1, active=1, repeat=1) if not is_using_nsys else None
     profiler = torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA], schedule=schedule, acc_events=True) if not is_using_nsys else empty_suppress()
 
-    is_kineto_log_level_unset = 'KINETO_LOG_LEVEL' not in os.environ
-    if is_kineto_log_level_unset:
-        os.environ['KINETO_LOG_LEVEL'] = '6'  # Suppress those "profiler_start" / "profiler_end" messages
-    
-    with profiler:
+    with _suppress_kineto_logs(), profiler:
         for i in range(2):
             if i == 1 and not is_using_nsys:
                 _run_profiler_range_start_marker_kernel()    # This marks the start of the profiling range
@@ -134,17 +144,14 @@ def _bench_kineto(fn: Callable, num_tests: int = 30,
                     torch.empty(flush_l2_size, dtype=torch.int, device='cuda').zero_()
                 enable_nvtx_range = i == 1 and _ == num_tests-1
                 if enable_nvtx_range:
-                    torch.cuda.nvtx.range_push("profile_target")
-                fn()
-                if enable_nvtx_range:
-                    torch.cuda.nvtx.range_pop()
+                    with torch.cuda.nvtx.range("profile_target"):
+                        fn()
+                else:
+                    fn()
             if not is_using_nsys:
                 if i == 0:
                     torch.cuda.synchronize()
                 profiler.step()
-
-    if is_kineto_log_level_unset:
-        os.environ.pop('KINETO_LOG_LEVEL')
 
     if is_using_nsys:
         return BenchResult(num_tests, {})
@@ -285,13 +292,11 @@ def bench_by_cuda_events(kernels: Union[List[Callable], Callable], num_warmups_e
     for i in range(num_runs_each):
         for j, kernel in enumerate(kernels):
             buf_for_l2_clear.random_()
-            if i == num_runs_each-1:
-                torch.cuda.nvtx.range_push("profile_target")
-            start_events[j][i].record()
-            kernel()
-            end_events[j][i].record()
-            if i == num_runs_each-1:
-                torch.cuda.nvtx.range_pop()
+            nvtx_range = torch.cuda.nvtx.range("profile_target") if i == num_runs_each-1 else empty_suppress()
+            with nvtx_range:
+                start_events[j][i].record()
+                kernel()
+                end_events[j][i].record()
     
     torch.cuda.synchronize()
     time_usages = [
