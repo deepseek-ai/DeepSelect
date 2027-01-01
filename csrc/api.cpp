@@ -27,8 +27,12 @@
 
 #include "kerutils/supplemental/torch_tensors.h"
 
+#if defined(DEEP_SELECT_ASCEND_C220)
+#include "ascend_kernels/c220/c220_bridge.h"
+#else
 #include "ascend_kernels/bf16/kernel.h"
 #include "ascend_kernels/fp32/kernel.h"
+#endif
 
 #else
 #error "Exactly one of DEEP_SELECT_IS_BUILD_ON_CUDA / DEEP_SELECT_IS_BUILD_ON_ASCEND must be defined (see setup.py)"
@@ -99,11 +103,9 @@ void topk(
         int64_t cur_stride = tensor.stride(0);
         uint64_t itemsize = tensor.dtype().itemsize();
         TORCH_CHECK(cur_stride * itemsize % alignment_requirement_bytes == 0,
-            std::format("{}.stride(0) (currently {} numbers) must be a multiple of {} Bytes ({} numbers)",
-                tensor_name, cur_stride,
-                alignment_requirement_bytes, alignment_requirement_bytes / itemsize
-            )
-        );
+            tensor_name, ".stride(0) (currently ", cur_stride,
+            " numbers) must be a multiple of ", alignment_requirement_bytes,
+            " Bytes (", alignment_requirement_bytes / itemsize, " numbers)");
     };
     check_dim0_stride("input", input, INPUT_STRIDE_ALIGNMENT_REQUIREMENT);
     check_dim0_stride("output_index", output_index, OUTPUT_STRIDE_ALIGNMENT_REQUIREMENT);
@@ -238,6 +240,54 @@ void topk(
                 "input dtype must be bfloat16 or float32 on Ascend");
     TORCH_CHECK((uint32_t)vocab_size < MAX_VOCAB_SIZE, "vocab_size must be < 2M on Ascend");
 
+#if defined(DEEP_SELECT_ASCEND_C220)
+    if (value_t == at::kFloat) {
+        TORCH_CHECK(output_index_t == at::kInt || output_index_t == at::kLong,
+                    "output_idx dtype must be torch.int32 or torch.int64 for float32 on Ascend");
+        deepselect_c220_launch_fp32(
+            args.batch_size,
+            args.vocab_size,
+            args.topk,
+            args.input,
+            args.output_value,
+            args.output_index,
+            args.end_ptr,
+            args.output_idx_offset,
+            args.stride_input_batch,
+            args.stride_output_value_batch,
+            args.stride_output_index_batch,
+            args.sorted_value ? 1u : 0u,
+            args.sorted_index ? 1u : 0u,
+            args.return_value ? 1u : 0u,
+            output_index_t == at::kLong ? 1u : 0u,
+            args.idx_oob_fill_value,
+            args.value_oob_fill_value,
+            args.abort_when_nan_found ? 1u : 0u,
+            args.stream);
+    } else {
+        TORCH_CHECK(output_index_t == at::kInt,
+                    "output_idx dtype must be torch.int32 for bfloat16 on Ascend");
+        TORCH_CHECK(!sorted_value, "sorting by value is only supported for float32 on Ascend");
+        deepselect_c220_launch_bf16(
+            args.batch_size,
+            args.vocab_size,
+            args.topk,
+            args.input,
+            args.output_value,
+            args.output_index,
+            args.end_ptr,
+            args.output_idx_offset,
+            args.stride_input_batch,
+            args.stride_output_value_batch,
+            args.stride_output_index_batch,
+            args.sorted_index ? 1u : 0u,
+            args.return_value ? 1u : 0u,
+            args.idx_oob_fill_value,
+            args.value_oob_fill_bits,
+            args.abort_when_nan_found ? 1u : 0u,
+            args.stream);
+    }
+#else
     if (value_t == at::kFloat) {
         // The fp32 kernel covers all three sort modes (none, by index, by value) and both output
         // index types.
@@ -283,6 +333,7 @@ void topk(
             }
         });
     }
+#endif
 #endif
 }
 

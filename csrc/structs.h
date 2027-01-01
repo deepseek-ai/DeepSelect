@@ -23,7 +23,11 @@ static_assert(MAX_VOCAB_SIZE <= MAX_INT_ADDITION_RANGE_BY_FP32_SIMULATION);
 
 #elif defined(DEEP_SELECT_IS_BUILD_ON_ASCEND)
 
+#if __has_include(<acl/acl_base_rt.h>)
 #include <acl/acl_base_rt.h>
+#else
+#include <acl/acl_base.h>
+#endif
 
 // `__gm__` qualifies the pointers that live in Ascend global memory. It only
 // exists in the device pass of a `.asc` translation unit and is empty in every
