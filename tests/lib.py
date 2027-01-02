@@ -208,7 +208,7 @@ class TestParam:
     num_runs: int = 10
 
     def can_run_on_and_clamp(self) -> bool:
-        if kk.is_on_cuda_platform():
+        if kk.is_on_cuda_platform() or kk.is_on_rocm_platform():
             return True
         elif kk.is_on_ascend_platform():
             # The Ascend backend supports bf16 (int32 indices, no sorting by value) and fp32

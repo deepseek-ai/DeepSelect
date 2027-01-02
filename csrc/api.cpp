@@ -18,6 +18,19 @@
 #include "cuda_kernels/v3_fp32/topk_select.h"
 #include "cuda_kernels/v3_cluster/topk_select.h"
 
+#elif defined(DEEP_SELECT_IS_BUILD_ON_ROCM)
+
+#include <ATen/ScalarType.h>
+#if __has_include(<ATen/hip/HIPContext.h>)
+#include <ATen/hip/HIPContext.h>
+#else
+#include <ATen/cuda/CUDAContext.h>
+#endif
+#include <c10/util/BFloat16.h>
+
+#include "kerutils/supplemental/torch_tensors.h"
+#include "rocm_kernels/kernel.h"
+
 #elif defined(DEEP_SELECT_IS_BUILD_ON_ASCEND)
 
 #include <ATen/ScalarType.h>
@@ -31,7 +44,7 @@
 #include "ascend_kernels/fp32/kernel.h"
 
 #else
-#error "Exactly one of DEEP_SELECT_IS_BUILD_ON_CUDA / DEEP_SELECT_IS_BUILD_ON_ASCEND must be defined (see setup.py)"
+#error "Exactly one of DEEP_SELECT_IS_BUILD_ON_CUDA / ASCEND / ROCM must be defined (see setup.py)"
 #endif
 
 void topk(
@@ -99,11 +112,9 @@ void topk(
         int64_t cur_stride = tensor.stride(0);
         uint64_t itemsize = tensor.dtype().itemsize();
         TORCH_CHECK(cur_stride * itemsize % alignment_requirement_bytes == 0,
-            std::format("{}.stride(0) (currently {} numbers) must be a multiple of {} Bytes ({} numbers)",
-                tensor_name, cur_stride,
-                alignment_requirement_bytes, alignment_requirement_bytes / itemsize
-            )
-        );
+            tensor_name, ".stride(0) (currently ", cur_stride,
+            " numbers) must be a multiple of ", alignment_requirement_bytes,
+            " Bytes (", alignment_requirement_bytes / itemsize, " numbers)");
     };
     check_dim0_stride("input", input, INPUT_STRIDE_ALIGNMENT_REQUIREMENT);
     check_dim0_stride("output_index", output_index, OUTPUT_STRIDE_ALIGNMENT_REQUIREMENT);
@@ -135,6 +146,9 @@ void topk(
     cudaDeviceProp *device_prop = at::cuda::getDeviceProperties(at::cuda::current_device());
     TORCH_CHECK(device_prop != nullptr);
     args.shared_memory_size_per_sm = device_prop->sharedMemPerBlockOptin;
+    args.stream = at::cuda::getCurrentCUDAStream().stream();
+#elif defined(DEEP_SELECT_IS_BUILD_ON_ROCM)
+    args.value_oob_fill_bits = c10::BFloat16(static_cast<float>(value_oob_fill_value)).x;
     args.stream = at::cuda::getCurrentCUDAStream().stream();
 #else
     // Ascend writes 16-bit bf16 lanes directly, so it takes the pre-rounded bit pattern.
@@ -233,6 +247,16 @@ void topk(
             }
         });
     }
+#elif defined(DEEP_SELECT_IS_BUILD_ON_ROCM)
+    TORCH_CHECK(value_t == at::kBFloat16 || value_t == at::kFloat,
+                "input dtype must be bfloat16 or float32 on ROCm");
+    TORCH_CHECK((uint32_t)vocab_size < MAX_VOCAB_SIZE, "vocab_size must be < 2M on ROCm");
+    TORCH_CHECK(output_index_t == at::kInt || output_index_t == at::kLong,
+                "output_idx dtype must be torch.int32 or torch.int64 on ROCm");
+    TORCH_CHECK(!(sorted_value && value_t == at::kBFloat16),
+                "`sorted_value` is only supported for float32 input");
+    topk_select_rocm::launch_topk_rocm_dispatch(
+        args, value_t == at::kFloat, output_index_t == at::kLong);
 #else
     TORCH_CHECK(value_t == at::kBFloat16 || value_t == at::kFloat,
                 "input dtype must be bfloat16 or float32 on Ascend");

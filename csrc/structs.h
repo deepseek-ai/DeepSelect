@@ -2,8 +2,8 @@
 
 #include <cstdint>
 
-#if defined(DEEP_SELECT_IS_BUILD_ON_CUDA) && defined(DEEP_SELECT_IS_BUILD_ON_ASCEND)
-#error "DEEP_SELECT_IS_BUILD_ON_CUDA and DEEP_SELECT_IS_BUILD_ON_ASCEND cannot both be defined"
+#if (defined(DEEP_SELECT_IS_BUILD_ON_CUDA) + defined(DEEP_SELECT_IS_BUILD_ON_ASCEND) + defined(DEEP_SELECT_IS_BUILD_ON_ROCM)) > 1
+#error "Only one of DEEP_SELECT_IS_BUILD_ON_CUDA / ASCEND / ROCM may be defined"
 #endif
 
 #if defined(DEEP_SELECT_IS_BUILD_ON_CUDA)
@@ -20,6 +20,19 @@ static constexpr uint32_t OUTPUT_STRIDE_ALIGNMENT_REQUIREMENT = 32; // In number
 static constexpr uint32_t MAX_INT_ADDITION_RANGE_BY_FP32_SIMULATION = 1u << 23;
 static constexpr uint32_t MAX_VOCAB_SIZE = 1u << 23;
 static_assert(MAX_VOCAB_SIZE <= MAX_INT_ADDITION_RANGE_BY_FP32_SIMULATION);
+
+#elif defined(DEEP_SELECT_IS_BUILD_ON_ROCM)
+
+#include <hip/hip_runtime_api.h>
+
+#define TOPK_SELECT_GM
+
+using topk_select_stream_t = hipStream_t;
+
+static constexpr uint32_t INPUT_STRIDE_ALIGNMENT_REQUIREMENT = 32; // In number of bytes
+static constexpr uint32_t OUTPUT_STRIDE_ALIGNMENT_REQUIREMENT = 32; // In number of bytes
+
+static constexpr uint32_t MAX_VOCAB_SIZE = 2 * 1024 * 1024;
 
 #elif defined(DEEP_SELECT_IS_BUILD_ON_ASCEND)
 
@@ -42,7 +55,7 @@ static constexpr uint32_t OUTPUT_STRIDE_ALIGNMENT_REQUIREMENT = 32; // In number
 static constexpr uint32_t MAX_VOCAB_SIZE = 2 * 1024 * 1024;
 
 #else
-#error "Exactly one of DEEP_SELECT_IS_BUILD_ON_CUDA / DEEP_SELECT_IS_BUILD_ON_ASCEND must be defined"
+#error "Exactly one of DEEP_SELECT_IS_BUILD_ON_CUDA / ASCEND / ROCM must be defined"
 #endif
 
 struct TopkSelectArgs {
@@ -74,7 +87,7 @@ struct TopkSelectArgs {
 #if defined(DEEP_SELECT_IS_BUILD_ON_CUDA)
     uint64_t shared_memory_size_per_sm;
 #else
-    // Ascend writes 16-bit bf16 lanes directly, so the host pre-rounds the fill
+    // Ascend/ROCm write 16-bit bf16 lanes directly, so the host pre-rounds the fill
     // value and stores its bit pattern; CUDA keeps using `value_oob_fill_value`.
     uint16_t value_oob_fill_bits;
 #endif
