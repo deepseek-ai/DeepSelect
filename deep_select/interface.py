@@ -8,13 +8,20 @@ from typing import Optional, Tuple
 
 # Platform probe
 _IS_ASCEND = os.path.exists("/dev/davinci_manager")
+_IS_ROCM = (not _IS_ASCEND) and (
+    getattr(torch.version, "hip", None) is not None or os.path.exists("/dev/kfd")
+)
 
 def _import_backend():
-    name = "deep_select_npu" if _IS_ASCEND else "deep_select_cuda"
+    if _IS_ASCEND:
+        name, target = "deep_select_npu", "ASCEND"
+    elif _IS_ROCM:
+        name, target = "deep_select_rocm", "ROCM"
+    else:
+        name, target = "deep_select_cuda", "CUDA"
     try:
         return importlib.import_module(f".{name}", __package__)
     except ImportError as e:
-        target = "ASCEND" if _IS_ASCEND else "CUDA"
         raise ImportError(
             f"DeepSelect: failed to load the backend `{__package__}.{name}`. "
             f"Build it with DEEP_SELECT_BUILD_TARGET_PLATFORM={target}."

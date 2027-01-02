@@ -6,6 +6,7 @@ import os
 
 class Platform(enum.Enum):
     CUDA = "CUDA"
+    ROCM = "ROCM"
     ASCEND = "ASCEND"
     CPU_ONLY = "CPU_ONLY"
 
@@ -13,13 +14,20 @@ class Platform(enum.Enum):
 @functools.lru_cache(maxsize=1)
 def get_current_platform() -> Platform:
     """
-    Get the current platform via `lspci`
+    Get the current platform via device nodes / torch / `lspci`
     """
     if os.path.exists("/dev/davinci_manager"):
         return Platform.ASCEND
-    output = subprocess.check_output(["lspci"], text=True)
+    if os.path.exists("/dev/kfd"):
+        return Platform.ROCM
+    try:
+        output = subprocess.check_output(["lspci"], text=True)
+    except FileNotFoundError:
+        return Platform.CPU_ONLY
     if "3D controller: NVIDIA Corporation Device" in output:
         return Platform.CUDA
+    if "AMD/ATI" in output and ("MI300" in output or "MI308" in output or "MI325" in output or "MI250" in output):
+        return Platform.ROCM
     return Platform.CPU_ONLY
 
 
@@ -63,6 +71,10 @@ def requires_platform(target_platform: Platform | list[Platform]):
 
 def is_on_cuda_platform() -> bool:
     return get_current_platform() == Platform.CUDA
+
+
+def is_on_rocm_platform() -> bool:
+    return get_current_platform() == Platform.ROCM
 
 
 def is_on_ascend_platform() -> bool:

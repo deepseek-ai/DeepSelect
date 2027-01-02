@@ -16,8 +16,9 @@ import lib
 from lib import TestParam, Testcase, UniformUIntDistribution, NormalFloatDistribution, UintDistributionWithHotspotAndSpecifiedPivot, get_fp_config
 
 IS_ASCEND = kk.get_current_platform() == kk.Platform.ASCEND
+IS_ROCM = kk.get_current_platform() == kk.Platform.ROCM
 
-MAX_VOCAB_SIZE = (2 * 1024 * 1024 - 1) if IS_ASCEND else ((1 << 23) - 1)
+MAX_VOCAB_SIZE = (2 * 1024 * 1024 - 1) if (IS_ASCEND or IS_ROCM) else ((1 << 23) - 1)
 
 def get_space(t: torch.Tensor):
     return t.numel() * t.element_size()

@@ -264,12 +264,79 @@ def build_on_ascend_platform():
     return (ext_modules, AscendBuildExtension)
 
 
+def build_on_rocm_platform():
+    import torch
+    from torch.utils.cpp_extension import BuildExtension, CppExtension
+
+    this_dir = os.path.dirname(os.path.abspath(__file__))
+    rocm_home = os.environ.get("ROCM_HOME") or os.environ.get("ROCM_PATH") or "/opt/rocm"
+    hipcc = os.path.join(rocm_home, "bin", "hipcc")
+    if not os.path.isfile(hipcc):
+        raise RuntimeError(f"hipcc not found at '{hipcc}'. Set ROCM_HOME/ROCM_PATH.")
+
+    rocm_arch = os.environ.get("PYTORCH_ROCM_ARCH") or os.environ.get("ROCM_ARCH") or "gfx942"
+    arch_flags = [f"--offload-arch={a.strip()}" for a in rocm_arch.replace(";", ",").split(",") if a.strip()]
+
+    # Build device .o via hipcc cleanly so C++20 host extension keeps torch ABI compatibility.
+    rocm_build_dir = Path(this_dir) / "csrc" / "rocm_kernels" / "build"
+    rocm_build_dir.mkdir(parents=True, exist_ok=True)
+    rocm_obj = rocm_build_dir / "topk_rocm.o"
+    hip_cmd = [
+        hipcc,
+        "-x", "hip",
+        "-c",
+        "-O3",
+        "-std=c++20",
+        "-fPIC",
+        "-D__HIP_PLATFORM_AMD__",
+        "-DDEEP_SELECT_IS_BUILD_ON_ROCM",
+        "-I", str(Path(this_dir) / "csrc"),
+        *arch_flags,
+        str(Path(this_dir) / "csrc" / "rocm_kernels" / "topk_rocm.hip"),
+        "-o", str(rocm_obj),
+    ]
+    subprocess.check_call(hip_cmd)
+
+    ext_modules = [
+        CppExtension(
+            name="deep_select.deep_select_rocm",
+            sources=["csrc/api.cpp"],
+            include_dirs=[
+                Path(this_dir) / "csrc",
+                Path(this_dir) / "csrc" / "3rdparty" / "kerutils" / "include",
+                Path(rocm_home) / "include",
+            ],
+            libraries=["amdhip64"],
+            library_dirs=[str(Path(rocm_home) / "lib")],
+            extra_objects=[str(rocm_obj)],
+            extra_compile_args={
+                "cxx": [
+                    "-O3",
+                    "-std=c++20",
+                    "-D__HIP_PLATFORM_AMD__",
+                    "-DDEEP_SELECT_IS_BUILD_ON_ROCM",
+                    # kerutils/supplemental/torch_tensors.h guards its CUDA/HIP tensor helpers under this macro.
+                    "-DKERUTILS_IS_BUILD_ON_CUDA",
+                    "-DUSE_ROCM",
+                    "-Wno-deprecated-declarations",
+                    f"-D_GLIBCXX_USE_CXX11_ABI={int(torch.compiled_with_cxx11_abi())}",
+                ],
+            },
+            extra_link_args=[
+                f"-Wl,-rpath,{Path(rocm_home) / 'lib'}",
+            ],
+        )
+    ]
+    return (ext_modules, BuildExtension)
+
+
 build_target_platform = kk.get_current_platform()
 overrided_platform = os.environ.get('DEEP_SELECT_BUILD_TARGET_PLATFORM', None)
 if overrided_platform is not None:
     overrided_platform_dict = {
         'CUDA': kk.Platform.CUDA,
         'ASCEND': kk.Platform.ASCEND,
+        'ROCM': kk.Platform.ROCM,
     }
     if overrided_platform not in overrided_platform_dict:
         raise ValueError(f"Invalid `DEEP_SELECT_BUILD_TARGET_PLATFORM`: {overrided_platform}. Available values are {list(overrided_platform_dict.keys())}")
@@ -290,6 +357,8 @@ if build_target_platform == kk.Platform.CUDA:
     ext_modules, build_ext = build_on_cuda_platform()
 elif build_target_platform == kk.Platform.ASCEND:
     ext_modules, build_ext = build_on_ascend_platform()
+elif build_target_platform == kk.Platform.ROCM:
+    ext_modules, build_ext = build_on_rocm_platform()
 else:
     raise RuntimeError(f"Unsupported platform: {build_target_platform}.\n(You may use `DEEP_SELECT_BUILD_TARGET_PLATFORM` to explicitly set the target platform for building)")
 

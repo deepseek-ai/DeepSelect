@@ -246,7 +246,7 @@ def _bench_msprof(fn: Callable, num_tests: int = 30,
 def bench(fn: Callable, num_tests: int = 30,
           flush_l2: bool = True) -> BenchResult:
     current_platform = get_current_platform()
-    if current_platform == Platform.CUDA:
+    if current_platform in (Platform.CUDA, Platform.ROCM):
         return _bench_kineto(fn, num_tests, flush_l2)
     elif current_platform == Platform.ASCEND:
         return _bench_msprof(fn, num_tests, flush_l2)
