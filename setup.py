@@ -219,6 +219,66 @@ def build_on_ascend_platform():
             super().build_extensions()
 
     torch_npu_root = Path(torch_npu.__file__).resolve().parent
+    if arch in ("dav-c220", "dav-2201"):
+        # Ascend 910B/910C (dav-c220, 192 KiB MemBased UB) path built via CANN
+        # ascendc.cmake so the PyTorch extension compiles with host g++ (-std=c++17).
+        c220_src_dir = Path(this_dir) / "csrc" / "ascend_kernels" / "c220"
+        c220_build_subdir = os.environ.get("DEEPSELECT_C220_BUILD_DIR", "build")
+        c220_build_dir = c220_src_dir / c220_build_subdir
+        soc_version = os.environ.get("ASCEND_SOC_VERSION", "Ascend910_9362")
+        page_size = os.environ.get("DEEPSELECT_C220_PAGE_SIZE", "4096")
+        cand_cap = os.environ.get("DEEPSELECT_C220_CAND_CAP", "8192")
+        warmup_pages = os.environ.get("DEEPSELECT_C220_WARMUP_PAGES", "2")
+        cmake_cmd = [
+            "cmake", "-S", str(c220_src_dir), "-B", str(c220_build_dir),
+            f"-DSOC_VERSION={soc_version}",
+            f"-DASCEND_CANN_PACKAGE_PATH={asc_home}",
+            f"-DDEEPSELECT_C220_PAGE_SIZE={page_size}",
+            f"-DDEEPSELECT_C220_CAND_CAP={cand_cap}",
+            f"-DDEEPSELECT_C220_WARMUP_PAGES={warmup_pages}",
+        ]
+        subprocess.check_call(cmake_cmd)
+        subprocess.check_call(["cmake", "--build", str(c220_build_dir), "-j"])
+        ext_modules = [
+            CppExtension(
+                name="deep_select.deep_select_npu",
+                sources=["csrc/api.cpp"],
+                include_dirs=[
+                    Path(this_dir) / "csrc",
+                    Path(this_dir) / "csrc" / "3rdparty" / "kerutils" / "include",
+                    Path(asc_home) / "include",
+                    Path(torch_npu_root) / "include",
+                    Path(torch_npu_root) / "include/third_party/acl/inc",
+                ],
+                libraries=["ascendcl", "torch_npu", "deepselect_c220_kernels"],
+                library_dirs=[
+                    str(Path(asc_home) / "lib64"),
+                    str(torch_npu_root / "lib"),
+                    str(c220_build_dir),
+                    str(c220_build_dir / "lib"),
+                ],
+                extra_compile_args={
+                    "cxx": [
+                        "-O3",
+                        "-std=c++17",
+                        "-DDEEP_SELECT_IS_BUILD_ON_ASCEND",
+                        "-DDEEP_SELECT_ASCEND_C220",
+                        "-DKERUTILS_IS_BUILD_ON_ASCEND",
+                        "-Wno-deprecated-declarations",
+                        f"-D_GLIBCXX_USE_CXX11_ABI={int(torch.compiled_with_cxx11_abi())}",
+                    ],
+                },
+                extra_link_args=[
+                    "-Wl,-Bsymbolic-functions",
+                    f"-Wl,-rpath,{c220_build_dir}",
+                    f"-Wl,-rpath,{c220_build_dir / 'lib'}",
+                    f"-Wl,-rpath,{Path(asc_home) / 'lib64'}",
+                    f"-Wl,-rpath,{torch_npu_root / 'lib'}",
+                ],
+            )
+        ]
+        return (ext_modules, BuildExtension)
+
     ext_modules = [
         CppExtension(
             name="deep_select.deep_select_npu",
